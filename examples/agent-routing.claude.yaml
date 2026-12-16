@@ -2,6 +2,7 @@
 # These defaults reduce interactive approval; change args here or in the
 # generated agent-routing.yaml if the workspace requires stricter permissions.
 # Tên route theo loại công việc; model cố định claude-sonnet-5-5, chỉ đổi --effort.
+default_route: claude-coding
 routes:
   # Tra cứu đơn giản, sửa nhỏ, cập nhật tài liệu
   claude-lookup:

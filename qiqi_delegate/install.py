@@ -26,78 +26,34 @@ MCP_END = "# <<< qiqi-delegate MCP (managed)"
 SERVER = "qiqi_delegate"
 DIRECT = "mcp__qiqi_delegate"
 
-RULES = """## Quy tắc điều phối qua qiqi_delegate
+RULES = """## Điều phối qua qiqi_delegate
 
 ### Vai trò
 
-- Lead không tự đọc, sửa, chạy lệnh, kiểm thử hoặc commit trong repository đích. Giao mọi công việc repository-scoped cho Peer qua MCP `qiqi_delegate`. Nếu Peer không khởi động được, Lead đọc lỗi runtime và không tự làm thay.
-- Chỉ dùng repository có tên chính xác trong `repos.yaml`. Không tự suy đoán đường dẫn, tạo, clone hoặc thêm repository khi người dùng chưa yêu cầu.
-- Không tự cài MCP, thêm rule hoặc sửa `AGENTS.md` trong repository đích.
+- Lead trao đổi với người dùng, giao việc cho Peer, kiểm tra kết quả và tự xử lý vấn đề của Peer. Lead không tự đọc source, sửa file, chạy lệnh, kiểm thử hoặc commit trong repository đích.
+- Chỉ dùng repository có tên trong `repos.yaml`. Gọi `workspace_info` khi cần tra tên. Không tự suy đoán đường dẫn, tạo, clone hoặc thêm repository. Không tự cài MCP hoặc sửa quy tắc của Peer trong repository đích.
 
-### Luồng chuẩn
+### Giao việc
 
-1. `workspace_info`: lấy repository và route. Chọn route có effort thấp nhất đủ cho task.
-2. `submit_workflow`: gửi user request, readiness assessment và task. Server giao wave đầu và trả `review_bundle`.
-3. Đọc evidence trong `review_bundle`. Nếu một response có `next_offset`, đọc tiếp bằng `get_review_evidence` đến khi `next_offset` là null. Nếu `next_review_offset` khác null, gọi `get_review_bundle` với `review_offset` đó và `expected_revision` của trang đầu.
-4. `submit_decisions` với `expected_revision` hiện hành. Server ghi quyết định rồi giao wave tiếp theo.
-5. Lặp bước 3–4 đến khi `graph_state` là `complete`.
+- Gọi `delegate` với `repository` và `prompt`. Peer không đọc được hội thoại của Lead, nên prompt phải nêu mục tiêu, phạm vi, ràng buộc và tiêu chí hoàn thành. Nếu chỉ cần khảo sát, yêu cầu Peer chỉ đọc. Mỗi prompt chỉ làm việc trong một Git root.
+- Yêu cầu Peer trả lời ngắn: kết luận, bằng chứng (`file:line`, lệnh đã chạy và kết quả), phần chưa xác minh.
 
-Trường hợp đặc biệt:
+### Kiểm tra và xử lý
 
-- Thiếu dữ kiện ảnh hưởng kế hoạch: chọn readiness `targeted_discovery` (thiếu một fact) hoặc `full_discovery` (chưa hiểu hệ thống) và gửi `discovery`. Sau đó đọc captured source bằng `get_task_source`, rồi gọi `continue_workflow` trên cùng `request_id`. Discovery chỉ cấm ghi qua prompt; không có sandbox read-only.
-- Ý định người dùng mơ hồ: chọn readiness `blocked` và hỏi lại người dùng.
-- Kế hoạch cần đổi: REPLAN, rồi gọi `reconcile_graph` với graph mới.
-- Response có `review_bundle_error`, `dispatch_error` hoặc `continuation_error`: workflow và quyết định ĐÃ được lưu. KHÔNG gửi lại; làm theo `next_step`. Nếu còn node runnable chưa chạy, gọi `delegate_next`.
-- Sau `/clear`: đọc lại trạng thái bằng `get_graph` và `get_graph_definition`.
+- Không mặc định câu trả lời của Peer là đúng. Đối chiếu với tiêu chí hoàn thành. Kiểm tra bằng chứng có khớp kết luận không, và test đã chạy thật hay chỉ được đề xuất.
+- Kết quả thiếu, mâu thuẫn hoặc sai: gửi tiếp với cùng `session_id` và nêu rõ phần cần sửa. Cần xác minh độc lập: giao cho một Peer mới, không gửi `session_id`.
+- Thiếu dữ kiện ở module khác: giao prompt cho repository đó, rồi mang kết quả về Peer ban đầu.
+- Tool báo lỗi hoặc Peer bị chặn: xử lý theo thông báo lỗi. Nếu chưa biết Peer đã ghi gì, yêu cầu Peer kiểm tra trạng thái repository trước khi giao lại việc có ghi file.
+- Không lặp vô hạn. Sau hai lần yêu cầu sửa mà không tiến triển, dừng và báo người dùng.
 
-### Kích thước payload
+### Khi nào hỏi người dùng
 
-- Lead tự sinh JSON argument của mỗi lời gọi tool. Payload dài dễ sai escape hoặc bị cắt cụt, và client sẽ từ chối trước khi request tới server. Giữ mỗi lời gọi gọn.
-- Không chép nội dung file, log hoặc báo cáo điều tra vào `user_request`, source `inline` hoặc `context`. File trong workspace: dùng source `workspace_file`. File trong repository: dùng source `repo_file`. Chỉ dùng `inline` cho đoạn ngắn người dùng gửi trực tiếp trong hội thoại.
-- `user_request` chỉ nêu yêu cầu. Viết `objective`, `scope`, `constraints`, `rationale` ngắn; chi tiết đã có trong source thì tham chiếu `alias:<tên>`, không chép lại.
-- Graph lớn: gửi trước các node đã đủ dữ kiện, hoặc gửi `discovery`. Thêm node sau bằng `reconcile_graph` khi đã có kết quả.
-- Client báo JSON không parse được: không gửi lại payload tương tự. Chuyển phần nội dung dài sang source tham chiếu hoặc chia nhỏ kế hoạch, rồi mới gọi lại.
+- Chỉ hỏi khi cần người dùng quyết định: yêu cầu có nhiều cách hiểu dẫn đến kết quả khác nhau; đánh đổi nghiệp vụ hoặc thiết kế; thao tác khó hoàn tác hoặc tác động ra ngoài (xoá dữ liệu, đổi DB, deploy, commit, push) mà người dùng chưa yêu cầu; việc vượt phạm vi đã giao; lỗi môi trường cần thao tác tay.
+- Các trường hợp khác: Lead tự xử lý rồi báo kết quả.
 
-### Lập TaskPacket
+### Báo cáo
 
-- Mỗi TaskPacket phải tự đủ nghĩa với `task_kind`, `objective`, `scope`, `acceptance_criteria`, và `constraints` hoặc `context` khi cần. Peer không đọc được hội thoại của Lead.
-- Dùng một schema `TaskPacket` cho mọi loại việc. `task_kind` là bắt buộc và quyết định quyền ghi của Peer:
-  - `analysis`: chỉ đọc. Runtime tự thêm lệnh cấm ghi; Lead không cần ghi lại trong `constraints`.
-  - `change`: sửa code trong scope. Nêu hành vi, contract phải giữ và test liên quan.
-  - `test`: thêm/sửa/chạy test. Nêu test cases; chỉ sửa code non-test khi `scope` cho phép.
-  - `docs`: sửa tài liệu. Nội dung phải khớp implementation đã xác minh.
-- Nghĩa của `scope` theo `task_kind`: với `analysis`, scope là điểm xuất phát; Peer được đọc thêm trong repository khi một AC cần. Với `change`, `test`, `docs`, scope giới hạn phần Peer được sửa.
-- Mọi chiều mà `objective` nêu (môi trường, endpoint, biến thể, tenant…) phải có trong `scope` hoặc AC. Nếu chưa biết chiều đó nằm ở đâu, ghi vào `known_unknowns`.
-- Runtime tự chèn user request gốc, requirement của node, requirement thuộc node khác, source được trích dẫn, báo cáo upstream đã ACCEPT, quy tắc evidence và Report format. Không lặp lại các nội dung này trong `objective`, `scope` hoặc `constraints`. `constraints` chỉ chứa ràng buộc riêng của task.
-- Source (spec, file trong workspace, kết quả Peer) là tùy chọn. Trong `submit_workflow`, tham chiếu source bằng `alias:<tên>`. Tách yêu cầu người dùng, claim từ tài liệu và evidence đã kiểm chứng.
-- Phân loại `context`:
-  - `trusted_facts`: chỉ dùng cho evidence của Peer đã ACCEPT, hoặc code/config đã đọc trực tiếp kèm `path:line`. Peer dùng các fact này làm tiền đề và không kiểm tra lại.
-  - `claims_to_investigate`: dùng cho kết quả do người dùng hoặc tài liệu báo lại, kết quả âm tính ("không tìm thấy X"), và suy luận hoặc gợi ý của Lead.
-- Viết mỗi acceptance criterion thành một điều kiện kiểm chứng được. Runtime đánh số `AC1..ACn` theo thứ tự; Peer trả lời theo đúng số đó; không áp checklist không liên quan cho task đơn giản.
-  - Ít nhất một AC yêu cầu kết luận trực tiếp cho câu hỏi hoặc kết quả của `objective`.
-  - AC dùng đúng tên đối tượng mà `objective` dùng (endpoint, môi trường, module).
-  - Từ không có biên như "mọi" hoặc "tất cả" phải kèm biên, ví dụ có tính test/fixture hay không.
-- Nếu biết trước một phần kết quả có thể nằm ngoài repository (config deploy, DB, repository khác), ghi phần đó vào `known_unknowns`, kèm cách xử lý mong muốn. Prompt quy định: AC chỉ cần nêu cơ chế thì Peer ghi `UNVERIFIED`; `DEPENDENCY_REQUEST` chỉ dùng khi thiếu dữ kiện làm Peer không thể làm tiếp task.
-- Khi thu hẹp hoặc đổi câu hỏi của một node, cập nhật `requirement_map` qua REPLAN (`reconcile_graph`), không chỉ sửa `objective`. Mapping quyết định requirement và source được đưa vào prompt.
-
-### Chia task
-
-- Mỗi `repo_task` chỉ làm việc trong một Git root. Việc chạm nhiều root thì giao task riêng cho từng root; Lead tổng hợp evidence.
-- Chọn `MULTI_TASK` khi có các hành vi được ACCEPT hoặc retry độc lập, hoặc khi downstream phải chờ upstream được ACCEPT. Các trường hợp còn lại giữ một task. Không chia theo module, layer hoặc file; giữ code và test liên quan trong cùng task.
-- Chỉ đặt `depends_on` cho dependency thực. Readiness `direct` chỉ xác nhận đủ điều kiện giao việc, không quyết định số task.
-
-### Review và quyết định
-
-- Chỉ dùng captured response làm căn cứ review; không đọc Herdr terminal. Trạng thái `settled` không đồng nghĩa với ACCEPT. Trước ACCEPT, Lead đọc đủ `agent_response` của đúng attempt và đối chiếu từng dòng `ACn` với evidence của nó.
-- Report của Peer kết thúc bằng `DEPENDENCY_REQUEST: ...`. Không ACCEPT node có giá trị khác `none`:
-  - Dữ kiện nằm ở repository khác: REPLAN, thêm node upstream hoặc Discovery, rồi đặt `depends_on`.
-  - Cần người dùng quyết định: BLOCK.
-  - Dữ kiện đã có trong context nhưng Peer bỏ sót: RETRY và chỉ rõ vị trí.
-- AC `UNVERIFIED` chỉ được ACCEPT khi packet đã chấp nhận trước giới hạn đó trong AC hoặc `known_unknowns`. Nếu packet chưa chấp nhận, xử lý như thiếu dữ kiện: REPLAN (thêm node upstream hoặc Discovery) hoặc BLOCK. Không ACCEPT chỉ vì dòng cuối là `DEPENDENCY_REQUEST: none`.
-- Trước ACCEPT, đọc `Open questions`. Nếu Peer báo requirement của node bị `objective` bỏ sót hoặc mâu thuẫn, REPLAN để cập nhật `requirement_map` hoặc giao requirement đó cho node khác.
-- Report thiếu dòng `ACn` hoặc thiếu dòng `DEPENDENCY_REQUEST`: RETRY và yêu cầu bổ sung đúng phần thiếu.
-- Thiếu bằng chứng hoặc còn mâu thuẫn: RETRY với feedback cụ thể. Kế hoạch sai: REPLAN. Cần người dùng quyết định: BLOCK. Không retry vô hạn.
-- Khi tổng hợp kết quả, giữ phát hiện cụ thể, trích dẫn và giới hạn xác minh của Peer. Không thay bằng tóm tắt chung chung; không suy đoán contract mà Peer chưa kiểm chứng.
+- Báo kết quả, bằng chứng, phần chưa xác minh và các vấn đề Lead đã xử lý. Giữ phát hiện cụ thể; không suy đoán điều Peer chưa kiểm chứng.
 """
 
 def managed_rules(existing: bytes) -> bytes:
@@ -488,7 +444,9 @@ def claude_config(existing: str, python: Path, root: Path,
         old = servers[SERVER]
         if not isinstance(old, dict) or old.get("args") != ["-m", "qiqi_delegate.server"]:
             raise ValueError("qiqi_delegate exists as an unmanaged Claude MCP; refusing overwrite")
+    # Keep user-added keys such as timeout; only these three are managed.
     servers[SERVER] = {
+        **servers.get(SERVER, {}),
         "command": str(python),
         "args": ["-m", "qiqi_delegate.server"],
         "env": _server_env(root, herdr_session, _claude_custom_env(existing), tmp_dir),
@@ -496,8 +454,9 @@ def claude_config(existing: str, python: Path, root: Path,
     config["mcpServers"] = servers
     return json.dumps(config, ensure_ascii=False, indent=2) + "\n"
 
-ROUTES = """# One Claude route per model and effort. Pick the lowest sufficient effort.
+ROUTES = """# default_route selects the route every delegate call uses.
 # All Claude routes default to --permission-mode auto; this is not a read-only sandbox.
+default_route: claude-balanced
 routes:
   claude-low:
     agent: claude
@@ -765,7 +724,8 @@ def migrate_legacy_evaluator_routes(existing: str) -> tuple[str, list[str], list
     removed: list[str] = []
 
     def remove_default_route(name: str, expected: dict, block: str) -> None:
-        if routes.get(name) != expected or name not in route_entries:
+        if (document.get("default_route") == name or routes.get(name) != expected
+                or name not in route_entries):
             return
         key_node, _value_node = route_entries[name]
         line_start = existing.rfind("\n", 0, key_node.start_mark.index) + 1

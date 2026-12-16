@@ -1,6 +1,6 @@
 # qiqi_delegate
 
-`qiqi_delegate` là MCP server Python để giao việc cho Codex và Claude qua Herdr. **Lead** phân tích yêu cầu, giao `TaskPacket` và review kết quả của **Peer**. Runtime quản lý `TaskGraph`, SQLite và quyền ghi theo Git root. Không cần daemon điều phối riêng.
+`qiqi_delegate` là MCP server điều phối việc từ **Lead** đến **Peer** chạy Codex hoặc Claude trong Herdr. Bạn làm việc với Lead trong workspace điều phối. MCP mở Peer tại Git root của module và trả câu trả lời cuối về Lead. Lead kiểm tra kết quả, tự xử lý vấn đề của Peer và chỉ hỏi bạn khi cần quyết định.
 
 ## Yêu cầu
 
@@ -33,6 +33,8 @@ Installer cấu hình MCP trong workspace điều phối:
 
 Installer giữ nội dung ngoài vùng quản lý và không sửa repository nhận việc. Sau khi cài đặt, mở lại Codex hoặc Claude **trong workspace điều phối** để nạp cấu hình MCP.
 
+Khi nâng cấp workspace đã có, cài lại package và chạy lại installer với đường dẫn workspace đó để cập nhật quy tắc của Lead.
+
 Nếu cần Herdr session riêng, thêm `--herdr-session dev-session` vào lệnh installer.
 
 Installer đặt `TMPDIR` của MCP server là `~/.qiqi/tmp` và tạo thư mục này. Peer nhận thư mục kết quả của mỗi turn bên dưới đường dẫn đó. Trust thư mục này một lần trong Claude trên mỗi máy; installer không tự trust. Output của installer liệt kê đường dẫn cần trust trong `tmpdirs_to_trust`. Đổi đường dẫn mặc định bằng `--tmp-dir <path>`.
@@ -51,93 +53,48 @@ repositories:
     path: ../frontend
 ```
 
-`path` tính từ workspace điều phối. Runtime chỉ chấp nhận Git root tồn tại, thuộc phạm vi cho phép và không trùng nhau. `TaskPacket` phải tham chiếu `name` đã đăng ký.
+`path` tính từ workspace điều phối. Runtime chỉ chấp nhận Git root tồn tại, thuộc phạm vi cho phép và không trùng nhau. Lead truyền giá trị `name` vào `repository`.
 
-Chọn route trong `../qiqi-control/agent-routing.yaml`. Installer mặc định tạo các route Claude Sonnet 5.5 theo mức effort: `claude-low`, `claude-balanced`, `claude-high`, `claude-xhigh`, `claude-max`. Route Codex được cấu hình riêng. Xem [`examples/agent-routing.claude.yaml`](examples/agent-routing.claude.yaml) để tùy chỉnh.
+Đặt `default_route` trong `../qiqi-control/agent-routing.yaml` để chọn cách mở Peer. Installer tạo file mới với `default_route: claude-balanced`. Nếu file cũ thiếu key này, MCP dùng `claude-balanced` khi có, sau đó dùng route đầu tiên trong YAML nếu thiếu `claude-balanced`. Bạn có thể chọn `codex-balanced` hoặc tên route khác đã cấu hình. Xem [`examples/agent-routing.claude.yaml`](examples/agent-routing.claude.yaml).
 
 ## Giao việc
 
-Gọi `workspace_info` để kiểm tra repository và route. Ưu tiên workflow cấp cao:
+Mở Codex hoặc Claude trong workspace điều phối rồi mô tả việc cần làm. Ví dụ, bạn có thể yêu cầu Lead tìm nguyên nhân lỗi trong `backend` và kiểm tra ảnh hưởng ở `frontend`.
 
-1. `submit_workflow`: lưu `user_request`, đánh giá readiness, giao wave đầu và trả `review_bundle`.
-2. Đọc kết quả Peer trong `review_bundle`. Nếu response bị cắt, đọc tiếp bằng `get_review_evidence`.
-3. `submit_decisions`: chọn `accept`, `retry`, `replan` hoặc `block`. Server mặc định chạy wave tiếp theo. Đặt `auto_continue=false` nếu chỉ muốn ghi quyết định.
+MCP chỉ công bố hai tool:
 
-Quy tắc đầy đủ cho Lead nằm trong khối được installer quản lý trong `AGENTS.md`. Đây là nguồn chính sách duy nhất; MCP instructions chỉ tóm tắt luồng gọi và các invariant an toàn.
+| Tool | Vai trò |
+|---|---|
+| `workspace_info` | Trả tên repository, `default_route` và Herdr session |
+| `delegate` | Gửi một prompt cho Peer của một repository và chờ câu trả lời cuối |
 
-MCP server chỉ công bố 12 tool cho luồng chuẩn và phục hồi. Các tool cũ (`prepare_task_request`, `get_task_request`, `get_task_request_summary`, `add_task_source`, `submit_context_assessment`, `delegate_discovery`, `delegate_repo_task`, `start_graph`, `get_node_reviews`) đã bị xoá. Mọi graph mới đều gắn với một task request qua `submit_workflow` hoặc `continue_workflow`. Graph cũ chưa gắn request vẫn đọc được và được đánh dấu `legacy_unassessed`.
-
-Ví dụ payload của `submit_workflow`:
+Ví dụ một lời gọi `delegate`:
 
 ```json
 {
-  "user_request": "Sửa retry HTTP 429 trong backend và thêm regression test",
-  "assessment": {
-    "requirements": [
-      {
-        "id": "R1",
-        "text": "Retry HTTP 429 và giữ nguyên public API",
-        "evidence_refs": ["request:current"]
-      }
-    ],
-    "blocking_unknowns": [],
-    "decision": "direct",
-    "rationale": "Đã đủ yêu cầu để giao implementation"
-  },
-  "single_task": {
-    "node_id": "retry",
-    "repository": "backend",
-    "route": "codex-balanced",
-    "task_packet": {
-      "task_kind": "change",
-      "objective": "Sửa retry HTTP 429, giữ nguyên public API",
-      "scope": ["HTTP client", "tests"],
-      "acceptance_criteria": ["Có regression test", "Không đổi public API"]
-    }
-  }
+  "repository": "backend",
+  "prompt": "Tìm nguyên nhân HTTP 429 không được retry. Chỉ đọc source. Trả lời ngắn: kết luận, file:line, phần chưa xác minh."
 }
 ```
 
-`TaskPacket` yêu cầu `task_kind`, `objective`, `scope` và `acceptance_criteria`. Có thể thêm `constraints`, `out_of_scope`, `context` và `known_unknowns`.
+Trong lúc Peer chạy, mở Herdr workspace có nhãn `qiqi:<repository>:<turn>` để theo dõi. MCP chờ kết quả trong cùng lời gọi và trả `state`, `agent_response` và `session_id` nếu đã xác định được phiên. Runtime đóng workspace sau lượt thông thường. Khi Lead gửi lại `session_id` cùng repository, runtime mở workspace mới và resume hội thoại Peer. Route hiện tại phải dùng cùng loại agent để resume.
 
-`task_kind` quyết định quyền ghi của Peer:
+Mỗi prompt có tối đa 100.000 byte UTF-8. Khi chỉ cần khảo sát, Lead ghi yêu cầu chỉ đọc trong prompt. Quyền thực tế của Peer do route cấu hình; prompt không phải sandbox.
 
-| `task_kind` | Quyền của Peer |
-|---|---|
-| `analysis` | Chỉ đọc. Runtime tự thêm lệnh cấm ghi. |
-| `change` | Sửa code trong scope. |
-| `test` | Thêm, sửa và chạy test. Chỉ sửa code non-test khi `scope` cho phép. |
-| `docs` | Sửa tài liệu theo implementation đã xác minh. |
+## Vai trò của Lead
 
-Runtime tự dựng phần còn lại của prompt: user request gốc, requirement của node, requirement thuộc node khác, source được trích dẫn và báo cáo upstream đã ACCEPT. Các phần này nằm trong section riêng, tách khỏi `constraints`. Prompt kết thúc bằng Report format: Peer trả lời theo `AC1..ACn` và dòng cuối là `DEPENDENCY_REQUEST: none` hoặc dữ kiện còn thiếu. AC có evidence nằm ngoài vùng Peer được đọc thì ghi `UNVERIFIED`; `DEPENDENCY_REQUEST` chỉ dùng khi dữ kiện thiếu làm Peer không thể làm tiếp task. Với `analysis`, `scope` là điểm xuất phát; với các loại còn lại, `scope` giới hạn phần được sửa. Graph lưu trước khi có `task_kind` vẫn chạy được, với prompt trung tính.
+Installer ghi quy tắc của Lead vào `AGENTS.md` và `CLAUDE.md` của workspace điều phối. Theo quy tắc này, Lead:
 
-- **`direct`:** Giao `single_task` hoặc `graph`. Graph nhiều node phải có `requirement_map` bao phủ mọi requirement. Chỉ đặt `depends_on` khi có dependency thực.
-- **`targeted_discovery` / `full_discovery`:** Giao `discovery` khi thiếu dữ kiện ảnh hưởng kế hoạch. Sau khi đọc captured source, gọi `continue_workflow` trên cùng `request_id` với assessment mới.
-- **`blocked`:** Dừng giao việc khi cần quyết định từ người dùng.
-
-`sources` là tùy chọn. Có thể dùng `inline`, `repo_file`, `workspace_file` hoặc captured `peer_turn`. Không cần tài liệu ngoài nếu yêu cầu đã rõ.
-
-## Review và hoàn tất
-
-Lead phải đối chiếu captured evidence với từng dòng `ACn`. Trạng thái Peer `settled` **không có nghĩa là** `ACCEPT`. Không ACCEPT node có `DEPENDENCY_REQUEST` khác `none`; chọn `replan`, `block` hoặc `retry` theo nguồn của dữ kiện còn thiếu.
-
-| Quyết định | Ý nghĩa |
-|---|---|
-| `accept` | Chấp nhận kết quả của node |
-| `retry` | Chạy lại với feedback |
-| `replan` | Sửa kế hoạch qua `reconcile_graph` |
-| `block` | Dừng node để xử lý điều kiện còn thiếu |
-
-Gửi quyết định với `expected_revision` hiện hành. Node phụ thuộc chỉ chạy khi các node trước đã được ACCEPT. `TaskGraph` chuyển sang `complete` khi mọi node đều `satisfied`; không có bước finalize riêng.
-
-Nếu `get_review_bundle` cắt ngắn response, dùng `get_review_evidence` với `node_id`, `attempt_id` và `next_offset`. Đọc đủ evidence trước khi ACCEPT. Nếu lỗi chỉ xảy ra khi tạo review bundle, **không gửi lại workflow hoặc quyết định đã lưu**.
+- Giao mọi việc trong repository đích cho Peer. Lead không tự đọc source, sửa file hoặc chạy lệnh trong repository đích.
+- Kiểm tra câu trả lời của Peer theo tiêu chí hoàn thành và bằng chứng. Lead không mặc định câu trả lời là đúng.
+- Tự xử lý vấn đề của Peer: yêu cầu sửa qua `session_id`, giao Peer mới để xác minh độc lập, hoặc lấy dữ kiện từ repository khác.
+- Chỉ hỏi bạn khi cần quyết định: yêu cầu có nhiều cách hiểu, đánh đổi nghiệp vụ hoặc thiết kế, thao tác khó hoàn tác hoặc tác động ra ngoài, việc vượt phạm vi, lỗi môi trường cần thao tác tay.
 
 ## Giới hạn và phục hồi
 
-- Discovery chỉ yêu cầu không ghi file qua prompt; **chưa có sandbox read-only bắt buộc**. Chỉ dùng với repository đáng tin cậy.
-- `auto_dispatch` và `auto_continue` chờ Peer trong cùng MCP call; không chạy background job bền vững.
-- Runtime ghi native capture, kiểm tra revision và giữ lịch sử trong SQLite. Không sửa SQLite trực tiếp.
-- Sau `/clear`, dùng `get_graph_definition` để đọc TaskGraph gốc. Chỉ dùng `rebind_graph` khi đủ điều kiện kiểm tra nội dung và revision.
+- `delegate` chờ Peer trong cùng MCP call; không chạy background job bền vững.
+- Runtime lưu session, câu trả lời và write claim trong SQLite. Không sửa SQLite trực tiếp.
+- Bảng TaskGraph trong SQLite của workspace cũ được giữ nguyên và không còn được dùng.
 
 **CAUTION: Không giải phóng write claim khi worker còn chạy.** Hai worker có thể ghi đồng thời vào cùng Git root.
 
@@ -148,7 +105,13 @@ Trước khi phục hồi, kiểm tra Herdr pane, dừng worker và xác nhận 
   --workspace ../qiqi-control --repository backend
 ```
 
-Chỉ giải phóng claim bằng đúng `claim_id` đã đọc, sau khi xác nhận worker đã dừng. Dùng `qiqi_delegate.maintenance` để phục hồi attempt hoặc Discovery bị gián đoạn; không chỉnh dữ liệu runtime bằng tay.
+Chỉ giải phóng claim bằng đúng `claim_id` đã đọc, sau khi xác nhận worker đã dừng:
+
+```bash
+.venv/bin/python -m qiqi_delegate.maintenance release-claim \
+  --workspace ../qiqi-control --repository backend \
+  --claim-id <claim_id> --worker-termination-confirmed
+```
 
 ## Kiểm thử
 

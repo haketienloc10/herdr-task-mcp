@@ -1,75 +1,14 @@
-"""Route metadata improves Lead selection without breaking legacy routing."""
+"""Route validation keeps native capture runtime-owned and legacy YAML usable."""
 import asyncio
 
 import pytest
 
-from test_lead_orchestration import environment as make_environment
+from test_delegate import environment as make_environment
 
 
 @pytest.fixture
 def environment(tmp_path, monkeypatch):
     return make_environment(tmp_path, monkeypatch)
-
-
-def test_workspace_info_descriptions_and_cli_model_effort(environment):
-    server, runtime, *_ = environment
-    path = runtime.root / "agent-routing.yaml"
-    path.write_text(
-        'routes:\n'
-        '  quick:\n'
-        '    agent: claude\n'
-        '    args: ["--model", "claude-sonnet-5-5", "--effort", "low", '
-        '"--permission-mode", "auto"]\n'
-        '    description: "Fast lookup of a known file or symbol."\n'
-        '  inherited:\n'
-        '    agent: claude\n'
-        '    args: ["--permission-mode", "auto"]\n',
-        encoding="utf-8",
-    )
-    result = asyncio.run(server.workspace_info())
-    assert result["routes"] == {"quick": "claude", "inherited": "claude"}
-    assert result["route_names"] == ["inherited", "quick"]
-    assert result["route_details"]["quick"] == {
-        "agent": "claude",
-        "args": ["--model", "claude-sonnet-5-5", "--effort", "low",
-                 "--permission-mode", "auto"],
-        "description": "Fast lookup of a known file or symbol.",
-        "model": "claude-sonnet-5-5",
-        "effort": "low",
-    }
-    assert result["route_details"]["inherited"]["description"] == ""
-    assert result["route_details"]["inherited"]["model"] is None
-    assert result["route_details"]["inherited"]["effort"] is None
-    assert "least effort" in result["route_usage"]
-
-
-@pytest.mark.parametrize("agent,args,expected_model", [
-    ("codex", ["-m", "gpt-6"], "gpt-6"),
-    ("codex", ["-mgpt-6"], "gpt-6"),
-    ("codex", ["-m=gpt-6"], "gpt-6"),
-    ("codex", ["--model", "initial", "-m", "gpt-6"], "gpt-6"),
-    ("codex", ["-mgpt-6", "--model=final"], "final"),
-    ("claude", ["-m", "claude-sonnet-5-5"], "claude-sonnet-5-5"),
-    ("claude", ["-mclaude-sonnet-5-5"], "claude-sonnet-5-5"),
-])
-def test_workspace_info_model_metadata_accepts_short_native_alias(
-    environment, agent, args, expected_model,
-):
-    server, runtime, *_ = environment
-    import yaml
-
-    path = runtime.root / "agent-routing.yaml"
-    path.write_text(yaml.safe_dump({"routes": {
-        "short-model": {
-            "agent": agent,
-            "args": args,
-            "description": "Model specified by its native short CLI option",
-        },
-    }}), encoding="utf-8")
-    result = asyncio.run(server.workspace_info())
-    assert result["route_details"]["short-model"]["model"] == expected_model
-    assert result["route_details"]["short-model"]["args"] == args
-    assert result["routes"]["short-model"] == agent
 
 
 @pytest.mark.parametrize("description", ["", "  ", 7, [], "x" * 501])

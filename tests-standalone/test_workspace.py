@@ -13,7 +13,7 @@ except ModuleNotFoundError:
 
 from qiqi_delegate.install import (
     START, END, CLAUDE_START, CLAUDE_END, RULES,
-    managed_rules, managed_claude_rules, install_workspace,
+    managed_rules, managed_claude_rules, install_workspace, claude_config,
 )
 from qiqi_delegate.runtime import DelegateRuntime
 
@@ -39,15 +39,27 @@ def test_agent_markers_are_byte_for_byte_bounded():
     assert managed_rules(modified).startswith(before)
     assert managed_rules(modified).endswith(after)
 
+def test_claude_config_keeps_user_added_server_keys(tmp_path):
+    existing = json.dumps({"mcpServers": {"qiqi_delegate": {
+        "command": "/old/python", "args": ["-m", "qiqi_delegate.server"],
+        "timeout": 3600000, "env": {"CUSTOM": "1"},
+    }}})
+    server = json.loads(claude_config(
+        existing, Path("/new/python"), tmp_path, tmp_dir=tmp_path / "tmp",
+    ))["mcpServers"]["qiqi_delegate"]
+    assert server["timeout"] == 3600000
+    assert server["command"] == "/new/python"
+    assert server["env"]["CUSTOM"] == "1"
+
+
 def test_managed_rules_are_generic_and_forbid_lead_direct_repo_access():
     # The installer must not prescribe a particular repository layout or demo name.
     for demo_specific in ("frontend", "backend", "../", "herdr-delegate-lab"):
         assert demo_specific not in RULES
-    assert "Lead không tự đọc, sửa, chạy lệnh, kiểm thử hoặc commit" in RULES
-    assert "Giao mọi công việc repository-scoped cho Peer" in RULES
+    assert "Lead không tự đọc source, sửa file, chạy lệnh, kiểm thử hoặc commit" in RULES
+    assert "kiểm tra kết quả và tự xử lý vấn đề của Peer" in RULES
     assert "Không tự suy đoán đường dẫn, tạo, clone" in RULES
-    assert "Không tự cài MCP, thêm rule hoặc sửa `AGENTS.md` trong repository đích" in RULES
-    assert "không đồng nghĩa với ACCEPT" in RULES
+    assert "Không tự cài MCP hoặc sửa quy tắc của Peer" in RULES
 
     # Updating an existing managed block must preserve both surrounding regions.
     prefix = b"# Global workspace rules\r\n\r\nDo not touch.  \r\n"
@@ -76,41 +88,26 @@ def _mcp_instructions() -> str:
     )
 
 
-def test_installed_rules_keep_one_task_schema_and_guide_task_specific_criteria():
+def test_installed_rules_make_lead_verify_and_resolve_peer_work():
     installed = managed_rules(b"").decode("utf-8")
-    assert "một schema `TaskPacket`" in installed
-    for task_kind in ("analysis", "change", "test", "docs"):
-        assert f"- `{task_kind}`:" in installed
-    assert "`analysis`: chỉ đọc" in installed
-    assert "khớp implementation đã xác minh" in installed
-    assert "không áp checklist không liên quan" in installed
-    # Runtime-injected context must not be duplicated by the Lead.
-    assert "Không lặp lại các nội dung này" in installed
-    assert "Không ACCEPT node có giá trị khác `none`" in installed
-
-
-def test_installed_rules_are_the_single_lead_policy_source():
-    """Decomposition and flow policy live once, in the installed AGENTS.md block."""
-    installed = " ".join(managed_rules(b"").decode("utf-8").split())
     for clause in (
-        "Mỗi `repo_task` chỉ làm việc trong một Git root",
-        "Chọn `MULTI_TASK` khi có các hành vi được ACCEPT hoặc retry độc lập",
-        "Không chia theo module, layer hoặc file",
-        "Readiness `direct` chỉ xác nhận đủ điều kiện giao việc, không quyết định số task",
-        "Chỉ đặt `depends_on` cho dependency thực",
-        "`targeted_discovery`", "`full_discovery`", "`continue_workflow` trên cùng `request_id`",
-        "không có sandbox read-only",
-        "KHÔNG gửi lại", "`delegate_next`", "`reconcile_graph`",
-        "đến khi `next_offset` là null", "`expected_revision`",
+        "`workspace_info` khi cần tra tên",
+        "Gọi `delegate` với `repository` và `prompt`",
+        "Mỗi prompt chỉ làm việc trong một Git root",
+        "Yêu cầu Peer trả lời ngắn",
+        "Không mặc định câu trả lời của Peer là đúng",
+        "gửi tiếp với cùng `session_id`",
+        "Thiếu dữ kiện ở module khác",
+        "Không lặp vô hạn",
+        "Chỉ hỏi khi cần người dùng quyết định",
+        "Lead tự xử lý rồi báo kết quả",
     ):
         assert clause in installed, clause
-    # Review budget mechanics belong to the server, not to Lead policy.
-    for mechanic in ("max_total_chars", "max_chars_per_review", "32000", "64000"):
-        assert mechanic not in installed
-    # Hidden legacy tools must not be taught as the normal path.
-    for legacy in ("prepare_task_request", "submit_context_assessment",
-                   "delegate_repo_task", "start_graph", "get_node_reviews"):
-        assert legacy not in installed
+    for workflow_detail in (
+        "TaskPacket", "TaskGraph", "requirement_map", "submit_workflow",
+        "get_review_evidence", "expected_revision", "max_total_chars",
+    ):
+        assert workflow_detail not in installed
 
 
 def test_mcp_instructions_stay_short_and_keep_safety_invariants():
@@ -118,17 +115,13 @@ def test_mcp_instructions_stay_short_and_keep_safety_invariants():
     assert len(instructions) < 1600
     assert "AGENTS.md holds the full Lead policy" in instructions
     for clause in (
-        "workspace_info -> submit_workflow",
-        "get_review_evidence while next_offset is set",
-        "continue_workflow on the same request_id",
+        "Use workspace_info when you need repository names",
+        "Call delegate with a prompt for one registered repository",
+        "reuse session_id",
         "Lead never reads, edits or runs commands in target repositories",
-        "each task uses one Git root registered in repos.yaml",
-        "each TaskPacket is self-sufficient",
-        "a settled Peer response does not imply ACCEPT",
-        "never resubmit them",
     ):
         assert clause in instructions, clause
-    for legacy in ("prepare_task_request", "start_graph", "get_node_reviews"):
+    for legacy in ("prepare_task_request", "start_graph", "get_node_reviews", "graph"):
         assert legacy not in instructions
 
 
@@ -752,21 +745,6 @@ def test_registered_sibling_git_roots_are_supported_without_child_install(tmp_pa
     assert rt.route("codex-balanced") == ("codex", [])
     assert not (frontend / ".herdr-task-mcp").exists()
     assert not (backend / ".herdr-task-mcp").exists()
-
-    from qiqi_delegate.task_graph_runtime import GraphRuntime, task_graph_from_payload
-    from qiqi_delegate.task_graph_store import GraphRuntimeStore
-    graph = task_graph_from_payload({"nodes": [
-        {"node_id": "front", "repository": "frontend", "route": "codex-balanced",
-         "task_packet": {"objective": "Read frontend", "scope": ["src"],
-                         "acceptance_criteria": ["Document verified findings"]}},
-        {"node_id": "back", "repository": "backend", "route": "codex-balanced",
-         "task_packet": {"objective": "Read backend", "scope": ["src"],
-                         "acceptance_criteria": ["Document verified findings"]}}
-    ]})
-    initial = GraphRuntime(GraphRuntimeStore(rt.db)).start_graph(
-        graph, repository_names=rt.repos().keys()
-    )
-    assert set(initial["runnable_nodes"]) == {"front", "back"}
 
 
 def test_repository_registry_rejects_duplicate_git_root_aliases(tmp_path: Path):

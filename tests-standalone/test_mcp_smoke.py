@@ -7,7 +7,6 @@ import sys
 
 import pytest
 
-from qiqi_delegate.core import build_task_packet
 from qiqi_delegate.runtime import DelegateRuntime
 
 def test_standalone_mcp_imports_without_supervisor_or_workspace_template(tmp_path):
@@ -357,11 +356,8 @@ def test_delegate_workspace_close_survives_repeated_cancellation(
         monkeypatch.setattr(rt, "_start_agent", start)
         monkeypatch.setattr(rt, "_prompt", prompt)
         monkeypatch.setattr(rt, "_run", run)
-        packet = build_task_packet(
-            objective="Test", scope=["src"], acceptance_criteria=["Evidence"],
-        )
         task = asyncio.create_task(
-            rt.delegate(repository="backend", route="codex-balanced", packet=packet)
+            rt.delegate(repository="backend", route="codex-balanced", prompt="Test")
         )
         await asyncio.wait_for(prompting.wait(), 2)
         with rt._connect() as db:
@@ -421,9 +417,9 @@ def test_direct_native_capture_creates_and_releases_repo_claim(tmp_path, monkeyp
     monkeypatch.setattr(rt, "_prompt", mock_prompt)
     monkeypatch.setattr(rt, "_capture", mock_capture)
     monkeypatch.setattr(rt, "_run", mock_run)
-    packet = build_task_packet(objective="API implementation", scope=["src"],
-                               acceptance_criteria=["HTTP 201"])
-    result = asyncio.run(rt.delegate(repository="backend", route="codex-balanced", packet=packet))
+    result = asyncio.run(rt.delegate(
+        repository="backend", route="codex-balanced", prompt="API implementation",
+    ))
     assert result["state"] == "settled"
     assert result["session_id"] == "native-session-1"
     assert result["agent_response"] == "Native hook result was captured"
@@ -444,23 +440,11 @@ def test_tool_errors_include_registry_reason_and_repair_action(tmp_path):
     script = """
 import asyncio
 from mcp.server.mcpserver.exceptions import ToolError
-from qiqi_delegate.server import (
-    submit_workflow, workspace_info, Node, Packet, ReadinessAssessment, RequirementInput,
-)
+from qiqi_delegate.server import delegate, workspace_info
 
-packet = Packet(task_kind='analysis', objective='Read frontend', scope=['src'],
-                acceptance_criteria=['Describe entry point'])
-node = Node(node_id='front', repository='frontend',
-            route='codex-balanced', task_packet=packet)
-assessment = ReadinessAssessment(
-    requirements=[RequirementInput(id='R1', text='Read frontend',
-                                   evidence_refs=['request:current'])],
-    blocking_unknowns=[], decision='direct', rationale='Actionable',
-)
 async def verify():
     for label, invocation in (
-        ('workflow', lambda: submit_workflow(
-            'Read frontend', assessment, single_task=node, auto_dispatch=False)),
+        ('delegate', lambda: delegate('frontend', 'Read frontend')),
         ('info', lambda: workspace_info()),
     ):
         try:
@@ -543,61 +527,46 @@ def test_herdr_missing_server_starts_headless_without_session_attach(tmp_path, m
 
 
 
-def test_workspace_info_prevents_unknown_routes_before_graph_persistence(tmp_path):
+def test_workspace_info_reports_default_route_and_rejects_unknown_default(tmp_path):
     repo = tmp_path / "frontend"
     repo.mkdir()
     subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
     (tmp_path / "repos.yaml").write_text(
         "repositories:\n  - name: frontend\n    path: frontend\n"
     )
-    (tmp_path / "agent-routing.yaml").write_text(
+    routing = tmp_path / "agent-routing.yaml"
+    routing.write_text(
         "routes:\n  codex-balanced:\n    agent: codex\n    args: []\n"
     )
     script = """
 import asyncio
+from pathlib import Path
 from mcp.server.mcpserver.exceptions import ToolError
-from qiqi_delegate.server import (
-    workspace_info, submit_workflow, get_graph, Node, Packet,
-    ReadinessAssessment, RequirementInput,
-)
+from qiqi_delegate.server import delegate, workspace_info
 
-p = Packet(task_kind="analysis", objective="Inspect", scope=["src"],
-           acceptance_criteria=["Report entry point"])
-assessment = ReadinessAssessment(
-    requirements=[RequirementInput(id="R1", text="Inspect frontend",
-                                   evidence_refs=["request:current"])],
-    blocking_unknowns=[], decision="direct", rationale="Actionable",
-)
-def submit(route):
-    return submit_workflow(
-        "Inspect frontend", assessment, auto_dispatch=False,
-        single_task=Node(node_id="F1", repository="frontend",
-                         route=route, task_packet=p),
-    )
 async def main():
     info = await workspace_info()
     assert info["repositories"] == ["frontend"], info
-    assert info["routes"] == {"codex-balanced": "codex"}, info
+    assert info["default_route"] == "codex-balanced", info
+    assert info["agent"] == "codex", info
     assert info["herdr_session"] == "qiqi-delegate", info
-    try:
-        await submit("explore")
-    except ToolError as exc:
-        assert "unknown route: explore" in str(exc), str(exc)
-    else:
-        raise AssertionError("submit_workflow accepted nonexistent route")
-    result = await submit("codex-balanced")
-    assert result["state"] == "ready", result
-    graph = await get_graph(result["graph_run_id"])
-    assert graph["revision"] == 0, graph
-    assert graph["runnable_nodes"] == ["F1"], graph
+    Path("agent-routing.yaml").write_text(
+        "default_route: explore\\nroutes:\\n  codex-balanced: {agent: codex, args: []}\\n"
+    )
+    for call in (workspace_info, lambda: delegate("frontend", "Inspect")):
+        try:
+            await call()
+        except ToolError as exc:
+            assert "default_route must name a configured route" in str(exc), str(exc)
+        else:
+            raise AssertionError("unknown default_route accepted")
 asyncio.run(main())
 """
     env = dict(os.environ, QIQI_WORKSPACE_ROOT=str(tmp_path),
                QIQI_HERDR_SESSION="qiqi-delegate")
-    proc = subprocess.run([sys.executable, "-c", script], env=env,
+    proc = subprocess.run([sys.executable, "-c", script], env=env, cwd=tmp_path,
                           capture_output=True, text=True, timeout=20)
     assert proc.returncode == 0, proc.stdout + proc.stderr
-
 
 
 def test_blocked_startup_preserves_workspace_claim_and_diagnostics(tmp_path, monkeypatch):
@@ -642,12 +611,10 @@ def test_blocked_startup_preserves_workspace_claim_and_diagnostics(tmp_path, mon
     monkeypatch.setattr(rt, "_ensure_herdr_server", ready)
     monkeypatch.setattr(rt, "_json", create)
     monkeypatch.setattr(rt, "_run", commands)
-    packet = build_task_packet(
-        objective="Inspect module", scope=["src"],
-        acceptance_criteria=["Explain entrypoint"]
-    )
     with pytest.raises(AgentStartupBlocked) as exc:
-        asyncio.run(rt.delegate(repository="backend", route="codex-balanced", packet=packet))
+        asyncio.run(rt.delegate(
+            repository="backend", route="codex-balanced", prompt="Inspect module",
+        ))
     error = str(exc.value)
     assert "agent_not_ready" in error
     assert "workspace_id=w-blocked" in error
@@ -710,87 +677,17 @@ def test_long_recovery_command_survives_public_mcp_error(tmp_path, monkeypatch):
     assert "verbose data " * 100 not in public
 
 
-def test_graph_review_preserves_long_startup_recovery(tmp_path):
-    """Graph results must not tail-truncate a retained claim recovery command."""
-    from qiqi_delegate.runtime import AgentStartupBlocked
-    from qiqi_delegate.task_graph_runtime import GraphRuntime, task_graph_from_payload
-    from qiqi_delegate.task_graph_store import GraphRuntimeStore
-
-    command = (
-        f"{shlex.quote(sys.executable)} -m qiqi_delegate.maintenance "
-        "release-claim --workspace /tmp/" + "long-workspace-" * 175
-        + " --repository backend --claim-id turn:exact --worker-termination-confirmed"
-    )
-    gr = GraphRuntime(GraphRuntimeStore(tmp_path / "graph.sqlite3"))
-    started = gr.start_graph(task_graph_from_payload({"nodes": [{
-        "node_id": "backend", "repository": "backend", "route": "codex-balanced",
-        "task_packet": {"objective": "Inspect", "scope": ["src"],
-                        "acceptance_criteria": ["Describe API"]},
-    }]}), repository_names=["backend"])
-
-    async def fail(_node):
-        raise AgentStartupBlocked(
-            "peer", "pane", "evidence " * 500,
-            recovery_command=command,
-            public_context="agent_not_ready; " + "detailed evidence " * 400,
-        )
-
-    with pytest.raises(AgentStartupBlocked):
-        asyncio.run(gr.delegate_next(started["graph_run_id"], executor=fail))
-    current = gr.get_graph(started["graph_run_id"])
-    loc = current["review_required"][0]
-    reviews = gr.get_node_reviews(
-        started["graph_run_id"], [(loc["node_id"], loc["attempt_id"])],
-        expected_revision=current["revision"],
-    )
-    detail = reviews["reviews"][0]["result"]["failure_detail"]
-    assert f"recovery_command={command}" in detail
-    assert detail.endswith("--worker-termination-confirmed")
-
-
-def test_graph_review_keeps_startup_failure_details(tmp_path):
-    """Lead review needs the exact worker exception, not executor_exception alone."""
-    from qiqi_delegate.task_graph_runtime import GraphRuntime, task_graph_from_payload
-    from qiqi_delegate.task_graph_store import GraphRuntimeStore
-    rt = DelegateRuntime(tmp_path)
-    graph = task_graph_from_payload({"nodes": [{
-        "node_id": "backend", "repository": "backend", "route": "codex-balanced",
-        "task_packet": {"objective": "Inspect", "scope": ["src"],
-                        "acceptance_criteria": ["Describe API"]}
-    }]})
-    gr = GraphRuntime(GraphRuntimeStore(rt.db))
-    current = gr.start_graph(graph, repository_names=["backend"])
-    async def fail(_node):
-        raise RuntimeError("agent_not_ready; workspace_id=w-blocked; write_claim_id=turn:abc")
-    with pytest.raises(RuntimeError, match="agent_not_ready"):
-        asyncio.run(gr.delegate_next(current["graph_run_id"], executor=fail))
-    after = gr.get_graph(current["graph_run_id"])
-    assert len(after["review_required"]) == 1
-    item = after["review_required"][0]
-    review = gr.get_node_reviews(
-        current["graph_run_id"], [(item["node_id"], item["attempt_id"])],
-        expected_revision=after["revision"],
-    )
-    result = review["reviews"][0]["result"]
-    assert result["failure_type"] == "executor_exception"
-    assert result["agent_response"] is None
-    assert "write_claim_id=turn:abc" in result["failure_detail"]
-
-
-
 def test_removed_mcp_tools_are_not_public(tmp_path, monkeypatch):
     """Review batching is the only public review entry point; recovery is not MCP."""
     monkeypatch.setenv("QIQI_WORKSPACE_ROOT", str(tmp_path))
     from qiqi_delegate import server
     for removed in ("get_node_review", "release_write_claim", *REMOVED_LEGACY_TOOLS):
         assert not hasattr(server, removed), removed
-    assert hasattr(server, "submit_decisions")
+    assert hasattr(server, "delegate")
 
 
-def test_native_ambiguous_capture_flows_into_graph(tmp_path, monkeypatch):
-    """DelegateRuntime and GraphRuntime must agree on the ambiguous result shape."""
-    from qiqi_delegate.task_graph_runtime import GraphRuntime, task_graph_from_payload
-    from qiqi_delegate.task_graph_store import GraphRuntimeStore
+def test_native_ambiguous_capture_is_reported_without_a_turn(tmp_path, monkeypatch):
+    """An ambiguous capture returns no response and leaves no turn or claim."""
 
     repo = tmp_path / "backend"
     repo.mkdir()
@@ -838,39 +735,26 @@ def test_native_ambiguous_capture_flows_into_graph(tmp_path, monkeypatch):
     monkeypatch.setattr(rt, "_capture", capture)
     monkeypatch.setattr(rt, "_run", run)
 
-    graph = task_graph_from_payload({"nodes": [{
-        "node_id": "B1", "repository": "backend", "route": "codex-balanced",
-        "task_packet": {"objective": "Inspect", "scope": ["src"],
-                        "acceptance_criteria": ["Describe API"]},
-    }]})
-    gr = GraphRuntime(GraphRuntimeStore(rt.db))
-    started = gr.start_graph(graph, repository_names=["backend"])
-
-    async def execute(node):
-        return await rt.delegate(
-            repository=node.repository, route=node.route, packet=node.task_packet
-        )
-
-    output = asyncio.run(gr.delegate_next(started["graph_run_id"], executor=execute))
-    assert output["graph_state"] == "awaiting_review"
-    assert output["results"][0]["runtime_state"] == "capture_ambiguous"
-    assert output["review_required"][0]["candidate_count"] == 2
+    output = asyncio.run(rt.delegate(
+        repository="backend", route="codex-balanced", prompt="Inspect",
+    ))
+    assert output["state"] == "capture_ambiguous"
+    assert output["agent_response"] is None
+    assert output["candidate_count"] == 2
     with rt._connect() as db:
         assert db.execute("SELECT count(*) FROM turns").fetchone()[0] == 0
         assert db.execute("SELECT count(*) FROM write_claims").fetchone()[0] == 0
 
 
 
-PUBLIC_LEAD_TOOLS = {
-    "workspace_info", "submit_workflow", "continue_workflow", "get_task_source",
-    "get_review_bundle", "get_review_evidence", "submit_decisions",
-    "reconcile_graph", "delegate_next", "get_graph", "get_graph_definition",
-    "rebind_graph",
-}
+PUBLIC_LEAD_TOOLS = {"workspace_info", "delegate"}
 REMOVED_LEGACY_TOOLS = (
     "prepare_task_request", "get_task_request", "get_task_request_summary",
     "add_task_source", "submit_context_assessment", "delegate_discovery",
     "delegate_repo_task", "start_graph", "get_node_reviews",
+    "submit_workflow", "continue_workflow", "get_task_source", "get_review_bundle",
+    "get_review_evidence", "submit_decisions", "reconcile_graph", "delegate_next",
+    "get_graph", "get_graph_definition", "rebind_graph",
 )
 
 

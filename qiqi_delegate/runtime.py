@@ -16,10 +16,9 @@ from pathlib import Path
 from typing import Any
 import yaml
 
-from qiqi_delegate.task_request import copy_workspace_snapshot
 from qiqi_delegate.core import (
-    PromptContext, TaskPacket, render_task_prompt, codex_stop_hook_hash,
-    codex_session_hook_key, load_capture_events, resolve_capture_events,
+    codex_stop_hook_hash, codex_session_hook_key, load_capture_events,
+    resolve_capture_events,
 )
 
 class AgentStartupBlocked(RuntimeError):
@@ -299,6 +298,17 @@ class DelegateRuntime:
     def route(self, name: str) -> tuple[str, list[str]]:
         details = self.route_details(name)
         return details["agent"], details["args"]
+
+    def default_route(self) -> str:
+        config = self._load_yaml("agent-routing.yaml")
+        routes = config.get("routes")
+        if not isinstance(routes, dict) or not routes:
+            raise ValueError("agent-routing.yaml must define at least one route")
+        fallback = "claude-balanced" if "claude-balanced" in routes else next(iter(routes))
+        name = config.get("default_route", fallback)
+        if not isinstance(name, str) or name not in routes:
+            raise ValueError("agent-routing.yaml default_route must name a configured route")
+        return name
 
     def _claim(
         self,
@@ -619,32 +629,18 @@ class DelegateRuntime:
             await asyncio.sleep(.05)
         raise RuntimeError("native result hook did not capture final response; no screen fallback")
 
-    async def delegate(self, *, repository: str, route: str, packet: TaskPacket,
-                       session_id: str | None = None,
-                       discovery_repositories: tuple[str, ...] | None = None,
-                       discovery_id: str | None = None,
-                       workspace_sources: tuple[dict[str, Any], ...] = (),
-                       context: PromptContext | None = None) -> dict:
-        if len({source["id"] for source in workspace_sources}) != len(workspace_sources):
-            raise ValueError("duplicate workspace source ID")
+    async def delegate(self, *, repository: str, route: str, prompt: str,
+                       session_id: str | None = None) -> dict:
+        if session_id is not None and not session_id.strip():
+            raise ValueError("session_id must be non-empty when set")
+        if not prompt.strip() or "\x00" in prompt:
+            raise ValueError("prompt must contain text and must not contain NUL")
+        if len(prompt.encode("utf-8")) > 100_000:
+            raise ValueError("prompt exceeds 100,000 UTF-8 bytes")
         repos = self.repos()
         if repository not in repos:
             raise ValueError(f"unknown repository: {repository}; available: {', '.join(repos)}")
         adapter, args = self.route(route)
-        if discovery_repositories is not None:
-            if session_id is not None:
-                raise ValueError("Discovery RESUME is not supported in this workflow")
-            if not discovery_repositories or len(set(discovery_repositories)) != len(discovery_repositories):
-                raise ValueError("Discovery repositories must be unique and nonempty")
-            if repository not in discovery_repositories:
-                raise ValueError("Primary repository must be included in Discovery repositories")
-            if any(name not in repos for name in discovery_repositories):
-                raise ValueError("Discovery references an unregistered repository")
-            # All paths come from the checked repos.yaml registry, not agent-supplied args.
-            extra_roots = [str(repos[name]) for name in discovery_repositories
-                           if name != repository]
-            for path in extra_roots:
-                args += ["--add-dir", path]
         if not shutil.which(self.herdr_bin):
             raise RuntimeError(f"Herdr CLI not found: {self.herdr_bin}")
         if session_id:
@@ -654,22 +650,6 @@ class DelegateRuntime:
             if row is None or row["repository"] != repository or row["adapter"] != adapter:
                 raise ValueError("unknown session or session owned by another repository/agent")
         turn_id = str(uuid.uuid4())
-        if discovery_id is not None:
-            if discovery_repositories is None:
-                raise ValueError("discovery_id may only be used for Discovery")
-            # Establish the association BEFORE launching an agent; native
-            # capture and the reservation use one durable SQLite database.
-            # A crash after persisting the turn but before the MCP caller
-            # attaches its source can now recover the complete result.
-            with self._connect() as db:
-                db.execute("BEGIN IMMEDIATE")
-                bound = db.execute(
-                    "UPDATE task_discoveries SET turn_id=? "
-                    "WHERE discovery_id=? AND state='requested' AND turn_id IS NULL",
-                    (turn_id, discovery_id),
-                )
-                if bound.rowcount != 1:
-                    raise RuntimeError("Discovery reservation missing or already bound")
         claim_id = "turn:" + turn_id
         self._claim(repository, claim_id, repository_root=repos[repository])
         workspace_id = None
@@ -684,18 +664,6 @@ class DelegateRuntime:
                 sink = Path(td)
                 os.chmod(sink, 0o700)
                 nonce = uuid.uuid4().hex
-                mounted_sources = []
-                if workspace_sources:
-                    # Stage only cited files, outside both Git root and Lead
-                    # workspace. The directory contains no other Lead files.
-                    snapshot_dir = sink / "workspace-sources"
-                    snapshot_dir.mkdir(mode=0o700)
-                    for index, source in enumerate(workspace_sources):
-                        target = snapshot_dir / f"source-{index:02d}.txt"
-                        size = copy_workspace_snapshot(self.root, source, target)
-                        target.chmod(0o444)
-                        mounted_sources.append((source, target, size))
-                    snapshot_dir.chmod(0o555)
                 await self._ensure_herdr_server()
                 label = f"qiqi:{repository}:{turn_id[:8]}"
                 top = await self._json("workspace", "create", "--cwd", str(repos[repository]),
@@ -703,17 +671,10 @@ class DelegateRuntime:
                 workspace_id = top["workspace"]["workspace_id"]
                 pane_id = top["root_pane"]["pane_id"]
                 agent_args = self._hook_args(adapter, sink, nonce) + args
-                if mounted_sources:
-                    agent_args += ["--add-dir", str(snapshot_dir)]
                 if session_id:
                     agent_args += (["resume", session_id] if adapter == "codex"
                                    else ["--resume", session_id])
                 name, agent = await self._start_agent(pane_id, adapter, agent_args)
-                prompt = render_task_prompt(
-                    packet, context=context,
-                    discovery_repositories=discovery_repositories,
-                    mounted_sources=mounted_sources,
-                )
                 status, agent = await self._prompt(name, prompt, adapter)
                 native = self._native_id(agent, adapter)
                 if native is None:
