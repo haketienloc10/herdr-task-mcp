@@ -419,6 +419,7 @@ def codex_config(existing: str, python: Path, root: Path,
         "[mcp_servers.qiqi_delegate]",
         'command = ' + json.dumps(str(python)),
         'args = ["-m", "qiqi_delegate.server"]',
+        "tool_timeout_sec = 1800",
         "[mcp_servers.qiqi_delegate.env]",
         *((key if re.fullmatch(r"[A-Za-z0-9_-]+", key)
            else json.dumps(key, ensure_ascii=False))
