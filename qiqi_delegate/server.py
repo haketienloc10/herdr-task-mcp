@@ -16,7 +16,8 @@ mcp = MCPServer(
         "Lead delegates repository work to Peers; the workspace AGENTS.md holds the full Lead policy. "
         "Use workspace_info when you need repository names. Call delegate with a prompt "
         "for one registered repository. Read agent_response and reuse session_id for "
-        "a follow-up in the same Peer conversation. For work across repositories, "
+        "a follow-up in the same Peer conversation. When truncated is true, call "
+        "read_response until next_offset is null before judging the result. For work across repositories, "
         "send a separate prompt to each repository and combine the results. "
         "Lead never reads, edits or runs commands in target repositories."
     ),
@@ -82,12 +83,24 @@ async def delegate(
     """Send one prompt to a Peer in Herdr and wait for its captured final response.
 
     Use a registered repository name. The workspace's default route starts the
-    Peer. Pass the returned session_id to continue the same conversation.
+    Peer. Pass the returned session_id to continue the same conversation. When
+    truncated is true, read the rest with read_response(turn_id, next_offset).
     """
     return await runtime.delegate(
         repository=repository, route=runtime.default_route(), prompt=prompt,
         session_id=session_id,
     )
+
+
+@mcp.tool()
+@_public_tool_errors
+async def read_response(turn_id: str, offset: int) -> dict[str, Any]:
+    """Read the next page of a truncated delegate response.
+
+    Pass turn_id and next_offset from the previous result. Repeat until
+    next_offset is null.
+    """
+    return runtime.read_response(turn_id, offset)
 
 
 @mcp.tool()

@@ -25,7 +25,8 @@ Installer cấu hình MCP trong workspace điều phối:
 
 | File | Vai trò |
 |---|---|
-| `AGENTS.md`, `CLAUDE.md` | Quy tắc dành cho Lead |
+| `AGENTS.md`, `CLAUDE.md` | Quy tắc dành cho Lead và quy trình Goal Continuity |
+| `tasks/_templates/` | Khuôn mẫu goal, progress, brief, ticket; chỉ tạo file còn thiếu |
 | `.codex/config.toml`, `.mcp.json` | Cấu hình MCP cho Codex và Claude |
 | `repos.yaml` | Danh sách repository được phép nhận việc |
 | `agent-routing.yaml` | Route khởi động Peer |
@@ -34,6 +35,15 @@ Installer cấu hình MCP trong workspace điều phối:
 Installer giữ nội dung ngoài vùng quản lý và không sửa repository nhận việc. Sau khi cài đặt, mở lại Codex hoặc Claude **trong workspace điều phối** để nạp cấu hình MCP.
 
 Khi nâng cấp workspace đã có, cài lại package và chạy lại installer với đường dẫn workspace đó để cập nhật quy tắc của Lead.
+
+`AGENTS.md` có hai vùng quản lý: `HERDR-TASK-MCP RULES` và `HERDR-TASK-MCP GOAL CONTINUITY`. Không sửa tay trong hai vùng này, vì installer ghi đè chúng. Sửa nguồn ở `RULES` trong `qiqi_delegate/install.py` và `qiqi_delegate/workspace/goal-continuity.md`, rồi chạy lại installer. Quy tắc riêng của workspace đặt ngoài hai vùng.
+
+Nếu `AGENTS.md` đã có mục `## Goal Continuity` viết tay, installer dừng và không ghi file nào. Đặt mục đó giữa hai dòng marker sau, rồi chạy lại. Installer sẽ thay nội dung giữa hai marker:
+
+```text
+<!-- BEGIN HERDR-TASK-MCP GOAL CONTINUITY -->
+<!-- END HERDR-TASK-MCP GOAL CONTINUITY -->
+```
 
 Nếu cần Herdr session riêng, thêm `--herdr-session dev-session` vào lệnh installer.
 
@@ -61,12 +71,13 @@ repositories:
 
 Mở Codex hoặc Claude trong workspace điều phối rồi mô tả việc cần làm. Ví dụ, bạn có thể yêu cầu Lead tìm nguyên nhân lỗi trong `backend` và kiểm tra ảnh hưởng ở `frontend`.
 
-MCP chỉ công bố hai tool:
+MCP chỉ công bố ba tool:
 
 | Tool | Vai trò |
 |---|---|
 | `workspace_info` | Trả tên repository, `default_route` và Herdr session |
 | `delegate` | Gửi một prompt cho Peer của một repository và chờ câu trả lời cuối |
+| `read_response` | Đọc phần tiếp theo của câu trả lời dài theo `turn_id` và `offset` |
 
 Ví dụ một lời gọi `delegate`:
 
@@ -78,6 +89,8 @@ Ví dụ một lời gọi `delegate`:
 ```
 
 Trong lúc Peer chạy, mở Herdr workspace có nhãn `qiqi:<repository>:<turn>` để theo dõi. MCP chờ kết quả trong cùng lời gọi và trả `state`, `agent_response` và `session_id` nếu đã xác định được phiên. Runtime đóng workspace sau lượt thông thường. Khi Lead gửi lại `session_id` cùng repository, runtime mở workspace mới và resume hội thoại Peer. Route hiện tại phải dùng cùng loại agent để resume.
+
+Mỗi lần trả kết quả có tối đa 40.000 byte UTF-8 của câu trả lời, vì Codex và Claude cắt tool result dài. Khi `truncated` là `true`, Lead gọi `read_response` với `turn_id` và `next_offset` cho tới khi `next_offset` là `null`. `total_chars` là tổng số ký tự. SQLite luôn lưu câu trả lời đầy đủ.
 
 Mỗi prompt có tối đa 100.000 byte UTF-8. Khi chỉ cần khảo sát, Lead ghi yêu cầu chỉ đọc trong prompt. Quyền thực tế của Peer do route cấu hình; prompt không phải sandbox.
 

@@ -747,7 +747,7 @@ def test_native_ambiguous_capture_is_reported_without_a_turn(tmp_path, monkeypat
 
 
 
-PUBLIC_LEAD_TOOLS = {"workspace_info", "delegate"}
+PUBLIC_LEAD_TOOLS = {"workspace_info", "delegate", "read_response"}
 REMOVED_LEGACY_TOOLS = (
     "prepare_task_request", "get_task_request", "get_task_request_summary",
     "add_task_source", "submit_context_assessment", "delegate_discovery",

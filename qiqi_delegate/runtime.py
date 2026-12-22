@@ -21,6 +21,27 @@ from qiqi_delegate.core import (
     resolve_capture_events,
 )
 
+# Keeps a leading "/" in the Lead's prompt from reaching the Peer's input as a
+# slash command.
+PROMPT_HEADER = "Repository task delegated by QiQi\n\n"
+
+# Lead clients cut long tool results: measured, Codex drops the middle above
+# about 40,000 characters and Claude moves the result to a file above about
+# 50,000. Counted in bytes because non-ASCII text costs more of that budget.
+RESPONSE_PAGE_BYTES = 40_000
+
+
+def response_page(text: str, offset: int = 0) -> dict[str, Any]:
+    """One page of a Peer response; offsets count characters, not bytes."""
+    if not 0 <= offset <= len(text):
+        raise ValueError(f"offset must be between 0 and {len(text)}")
+    page = text[offset:].encode("utf-8")[:RESPONSE_PAGE_BYTES].decode("utf-8", "ignore")
+    end = offset + len(page)
+    truncated = end < len(text)
+    return {"agent_response": page, "truncated": truncated,
+            "total_chars": len(text), "next_offset": end if truncated else None}
+
+
 class AgentStartupBlocked(RuntimeError):
     """Herdr started a named Peer, but its startup UI requires attention."""
 
@@ -629,6 +650,14 @@ class DelegateRuntime:
             await asyncio.sleep(.05)
         raise RuntimeError("native result hook did not capture final response; no screen fallback")
 
+    def read_response(self, turn_id: str, offset: int) -> dict:
+        with self._connect() as db:
+            row = db.execute("SELECT response FROM turns WHERE turn_id=?",
+                             (turn_id,)).fetchone()
+        if row is None:
+            raise ValueError(f"unknown turn_id: {turn_id}")
+        return {"turn_id": turn_id, **response_page(row["response"], offset)}
+
     async def delegate(self, *, repository: str, route: str, prompt: str,
                        session_id: str | None = None) -> dict:
         if session_id is not None and not session_id.strip():
@@ -675,7 +704,7 @@ class DelegateRuntime:
                     agent_args += (["resume", session_id] if adapter == "codex"
                                    else ["--resume", session_id])
                 name, agent = await self._start_agent(pane_id, adapter, agent_args)
-                status, agent = await self._prompt(name, prompt, adapter)
+                status, agent = await self._prompt(name, PROMPT_HEADER + prompt, adapter)
                 native = self._native_id(agent, adapter)
                 if native is None:
                     for _ in range(150):
@@ -706,7 +735,7 @@ class DelegateRuntime:
                             db.execute("INSERT INTO turns VALUES (?, ?, ?, ?, ?, ?, ?)",
                                        (turn_id, native, repository, route, state, response, time.time_ns()))
                         result = {"session_id": native, "turn_id": turn_id,
-                                  "state": state, "agent_response": response}
+                                  "state": state, **response_page(response)}
         except AgentStartupBlocked as exc:
             preserve_startup = True
             target = (f"{self.herdr_bin} --session {self.herdr_session}"

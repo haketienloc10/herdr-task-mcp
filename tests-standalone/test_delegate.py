@@ -6,7 +6,7 @@ import subprocess
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
-from qiqi_delegate.runtime import DelegateRuntime
+from qiqi_delegate.runtime import PROMPT_HEADER, RESPONSE_PAGE_BYTES, DelegateRuntime
 
 
 def environment(tmp_path, monkeypatch):
@@ -30,7 +30,7 @@ def environment(tmp_path, monkeypatch):
     return server, runtime
 
 
-def test_delegate_sends_plain_prompts_and_resumes_only_in_the_same_repository(
+def test_delegate_sends_headed_prompts_and_resumes_only_in_the_same_repository(
     tmp_path, monkeypatch,
 ):
     server, runtime = environment(tmp_path, monkeypatch)
@@ -83,10 +83,10 @@ def test_delegate_sends_plain_prompts_and_resumes_only_in_the_same_repository(
     async def scenario():
         first = await server.delegate(repository="backend", prompt=initial_prompt)
         assert first["agent_response"] == "Reply from backend-session"
-        second = await server.delegate(repository="frontend", prompt="Kiểm tra ảnh hưởng")
+        second = await server.delegate(repository="frontend", prompt="- Kiểm tra ảnh hưởng")
         assert second["session_id"] == "frontend-session"
         follow_up = await server.delegate(
-            repository="backend", prompt="Xem thêm test", session_id=first["session_id"],
+            repository="backend", prompt="/clear", session_id=first["session_id"],
         )
         assert follow_up["session_id"] == first["session_id"]
         with pytest.raises(ToolError, match="session owned by another repository/agent"):
@@ -100,7 +100,56 @@ def test_delegate_sends_plain_prompts_and_resumes_only_in_the_same_repository(
 
     asyncio.run(scenario())
     assert directories == [str(tmp_path / "backend"), str(frontend), str(tmp_path / "backend")]
-    assert prompts == [initial_prompt, "Kiểm tra ảnh hưởng", "Xem thêm test"]
+    assert not PROMPT_HEADER.startswith("/")
+    assert prompts == [
+        PROMPT_HEADER + text
+        for text in (initial_prompt, "- Kiểm tra ảnh hưởng", "/clear")
+    ]
     assert launch_args[-1][-2:] == ["resume", "backend-session"]
     with runtime._connect() as db:
         assert db.execute("SELECT count(*) FROM write_claims").fetchone()[0] == 0
+
+
+def test_long_response_is_paged_without_loss(tmp_path, monkeypatch):
+    server, runtime = environment(tmp_path, monkeypatch)
+    # Mixed 1-, 2- and 3-byte characters: page cuts must not split or drop any.
+    report = "".join(f"{i} Kiểm tra 調査 a\n" for i in range(6000))
+
+    async def create(*args):
+        return {"workspace": {"workspace_id": "w"}, "root_pane": {"pane_id": "p"}}
+
+    async def start(*args):
+        return "peer", {}
+
+    async def prompt(name, text, adapter):
+        return "done", {"agent_session": {"kind": "id", "agent": adapter, "value": name}}
+
+    async def capture(*args):
+        return {"state": "settled", "agent_response": report}
+
+    async def run(*args, **kwargs):
+        return 0, "", ""
+
+    monkeypatch.setattr("qiqi_delegate.runtime.shutil.which", lambda _: "/bin/true")
+    for name, stub in (("_json", create), ("_start_agent", start), ("_prompt", prompt),
+                       ("_capture", capture), ("_run", run)):
+        monkeypatch.setattr(runtime, name, stub)
+
+    async def scenario():
+        page = await server.delegate(repository="backend", prompt="Khảo sát")
+        assert page["truncated"] is True
+        assert page["total_chars"] == len(report)
+        turn_id, pages = page["turn_id"], [page["agent_response"]]
+        while page["next_offset"] is not None:
+            page = await server.read_response(turn_id, page["next_offset"])
+            pages.append(page["agent_response"])
+        assert page["truncated"] is False
+        assert "".join(pages) == report
+        assert all(len(text.encode()) <= RESPONSE_PAGE_BYTES for text in pages)
+        for offset in (-1, len(report) + 1):
+            with pytest.raises(ToolError, match="offset must be between"):
+                await server.read_response(turn_id, offset)
+        with pytest.raises(ToolError, match="unknown turn_id"):
+            await server.read_response("missing", 0)
+
+    asyncio.run(scenario())

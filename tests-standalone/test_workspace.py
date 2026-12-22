@@ -13,7 +13,8 @@ except ModuleNotFoundError:
 
 from qiqi_delegate.install import (
     START, END, CLAUDE_START, CLAUDE_END, RULES,
-    managed_rules, managed_claude_rules, install_workspace, claude_config,
+    GOAL_START, GOAL_END, GOAL_CONTINUITY, WORKSPACE_FILES,
+    managed_goal_continuity, managed_rules, managed_claude_rules, install_workspace, claude_config,
 )
 from qiqi_delegate.runtime import DelegateRuntime
 
@@ -57,7 +58,7 @@ def test_managed_rules_are_generic_and_forbid_lead_direct_repo_access():
     for demo_specific in ("frontend", "backend", "../", "herdr-delegate-lab"):
         assert demo_specific not in RULES
     assert "Lead không tự đọc source, sửa file, chạy lệnh, kiểm thử hoặc commit" in RULES
-    assert "kiểm tra kết quả và tự xử lý vấn đề của Peer" in RULES
+    assert "kiểm tra và đánh giá kết quả, tự xử lý vấn đề của Peer" in RULES
     assert "Không tự suy đoán đường dẫn, tạo, clone" in RULES
     assert "Không tự cài MCP hoặc sửa quy tắc của Peer" in RULES
 
@@ -71,6 +72,50 @@ def test_managed_rules_are_generic_and_forbid_lead_direct_repo_access():
     assert b"Old managed content" not in new
     assert b"Lead kh" in new
     assert managed_rules(new) == new
+
+
+def test_goal_continuity_block_is_separate_and_idempotent():
+    prefix, suffix = b"# User rules\n", b"\n## Workspace skills\nKeep.  \n"
+    existing = (prefix + GOAL_START.encode() + b"\n## Goal Continuity\nOld flow\n"
+                + GOAL_END.encode() + suffix)
+    updated = managed_goal_continuity(existing)
+    assert updated.startswith(prefix) and updated.endswith(suffix)
+    assert b"Old flow" not in updated
+    assert managed_goal_continuity(updated) == updated
+    # Each block updates without touching the other.
+    both = managed_rules(updated)
+    assert managed_goal_continuity(both) == both
+    assert GOAL_CONTINUITY.rstrip("\n") in both.decode("utf-8")
+
+
+def test_unmanaged_goal_continuity_is_refused_before_any_write(tmp_path):
+    original = b"# Rules\n\n## Goal Continuity\n\nHand-written flow.\n"
+    (tmp_path / "AGENTS.md").write_bytes(original)
+    with pytest.raises(ValueError, match="unmanaged '## Goal Continuity'"):
+        asyncio.run(install_workspace(tmp_path))
+    assert [p.name for p in tmp_path.iterdir()] == ["AGENTS.md"]
+    assert (tmp_path / "AGENTS.md").read_bytes() == original
+
+
+def test_goal_continuity_and_templates_are_generic():
+    templates = sorted((WORKSPACE_FILES / "task-templates").glob("*.md"))
+    assert {p.name for p in templates} == {
+        "TICKET.md", "decisions.md", "goal.md", "progress.md",
+        "brief-investigation.md", "brief-verify.md", "brief-review.md", "brief-test.md",
+    }
+    for text in (GOAL_CONTINUITY, *(p.read_text(encoding="utf-8") for p in templates)):
+        for specific in ("redmine", "skygate", "itn", "pre4", "tech-doc", "e2e-pre-run"):
+            assert specific not in text.casefold()
+
+
+def test_install_creates_missing_task_templates_and_keeps_existing(tmp_path):
+    directory = tmp_path / "tasks" / "_templates"
+    directory.mkdir(parents=True)
+    (directory / "goal.md").write_text("custom goal\n")
+    asyncio.run(install_workspace(tmp_path))
+    assert (directory / "goal.md").read_text() == "custom goal\n"
+    source = WORKSPACE_FILES / "task-templates" / "progress.md"
+    assert (directory / "progress.md").read_bytes() == source.read_bytes()
 
 
 def _mcp_instructions() -> str:
@@ -619,6 +664,8 @@ def test_installer_sets_named_herdr_session_in_project_configs(tmp_path: Path):
     codex = tomllib.loads((tmp_path / ".codex" / "config.toml").read_text())
     codex_server = codex["mcp_servers"]["qiqi_delegate"]
     assert codex_server["env"]["QIQI_HERDR_SESSION"] == "qiqi-delegate"
+    # The client must outlast the 3700s prompt wait of one Peer turn.
+    assert codex_server["tool_timeout_sec"] > 3700
     assert codex_server["env"]["QIQI_WORKSPACE_ROOT"] == str(tmp_path)
     claude = json.loads((tmp_path / ".mcp.json").read_text())
     assert claude["mcpServers"]["qiqi_delegate"]["env"]["QIQI_HERDR_SESSION"] == "qiqi-delegate"

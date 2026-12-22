@@ -19,6 +19,8 @@ from markdown_it import MarkdownIt
 
 START = "<!-- BEGIN HERDR-TASK-MCP RULES -->"
 END = "<!-- END HERDR-TASK-MCP RULES -->"
+GOAL_START = "<!-- BEGIN HERDR-TASK-MCP GOAL CONTINUITY -->"
+GOAL_END = "<!-- END HERDR-TASK-MCP GOAL CONTINUITY -->"
 CLAUDE_START = "<!-- BEGIN HERDR-TASK-MCP CLAUDE IMPORT -->"
 CLAUDE_END = "<!-- END HERDR-TASK-MCP CLAUDE IMPORT -->"
 MCP_START = "# >>> qiqi-delegate MCP (managed)"
@@ -30,7 +32,7 @@ RULES = """## Điều phối qua qiqi_delegate
 
 ### Vai trò
 
-- Lead trao đổi với người dùng, giao việc cho Peer, kiểm tra kết quả và tự xử lý vấn đề của Peer. Lead không tự đọc source, sửa file, chạy lệnh, kiểm thử hoặc commit trong repository đích.
+- Lead trao đổi với người dùng, giao việc cho Peer, kiểm tra và đánh giá kết quả, tự xử lý vấn đề của Peer. Lead là tầng đánh giá giữa Peer và người dùng. Lead không tự đọc source, sửa file, chạy lệnh, kiểm thử hoặc commit trong repository đích.
 - Chỉ dùng repository có tên trong `repos.yaml`. Gọi `workspace_info` khi cần tra tên. Không tự suy đoán đường dẫn, tạo, clone hoặc thêm repository. Không tự cài MCP hoặc sửa quy tắc của Peer trong repository đích.
 
 ### Giao việc
@@ -40,7 +42,17 @@ RULES = """## Điều phối qua qiqi_delegate
 
 ### Kiểm tra và xử lý
 
+- Nếu kết quả có `truncated: true`, gọi `read_response` với `turn_id` và `next_offset` cho tới khi `next_offset` là null, rồi mới đánh giá.
 - Không mặc định câu trả lời của Peer là đúng. Đối chiếu với tiêu chí hoàn thành. Kiểm tra bằng chứng có khớp kết luận không, và test đã chạy thật hay chỉ được đề xuất.
+- Kết luận, mức độ finding, phương án sửa và kết luận "sẵn sàng" của Peer là dữ kiện đầu vào, không phải khuyến nghị của Lead. Với đề xuất về cách sửa, thiết kế, mức độ hoặc mức sẵn sàng, Lead tự đánh giá:
+  - Đề xuất xử lý đúng nguyên nhân hay chỉ vá triệu chứng.
+  - Có phương án khác tốt hơn không.
+  - Đánh đổi về tính đúng, rủi ro, công sửa và khả năng bảo trì.
+  - Đề xuất có khớp quyết định đã chốt và phạm vi không.
+  - Mức độ có khớp khả năng xảy ra trên dữ liệu thật không.
+
+  Dữ kiện đơn thuần (file:line, kết quả lệnh) chỉ cần kiểm bằng chứng.
+- Lead đánh giá từ bằng chứng của Peer và suy luận, không tự đọc source. Nếu cần dữ kiện mới để đánh giá (phương án thay thế có khả thi không, lỗi có xảy ra với dữ liệu thật không), giao Peer kiểm trước khi báo người dùng.
 - Kết quả thiếu, mâu thuẫn hoặc sai: gửi tiếp với cùng `session_id` và nêu rõ phần cần sửa. Cần xác minh độc lập: giao cho một Peer mới, không gửi `session_id`.
 - Thiếu dữ kiện ở module khác: giao prompt cho repository đó, rồi mang kết quả về Peer ban đầu.
 - Tool báo lỗi hoặc Peer bị chặn: xử lý theo thông báo lỗi. Nếu chưa biết Peer đã ghi gì, yêu cầu Peer kiểm tra trạng thái repository trước khi giao lại việc có ghi file.
@@ -50,34 +62,55 @@ RULES = """## Điều phối qua qiqi_delegate
 
 - Chỉ hỏi khi cần người dùng quyết định: yêu cầu có nhiều cách hiểu dẫn đến kết quả khác nhau; đánh đổi nghiệp vụ hoặc thiết kế; thao tác khó hoàn tác hoặc tác động ra ngoài (xoá dữ liệu, đổi DB, deploy, commit, push) mà người dùng chưa yêu cầu; việc vượt phạm vi đã giao; lỗi môi trường cần thao tác tay.
 - Các trường hợp khác: Lead tự xử lý rồi báo kết quả.
+- Khi hỏi người dùng chọn phương án, kèm khuyến nghị của Lead và lý do.
 
 ### Báo cáo
 
-- Báo kết quả, bằng chứng, phần chưa xác minh và các vấn đề Lead đã xử lý. Giữ phát hiện cụ thể; không suy đoán điều Peer chưa kiểm chứng.
+- Báo kết quả Lead đã đánh giá. Không chép nguyên câu trả lời của Peer. Chỉ lưu nguyên văn vào `docs/peer-<loại>-result.md` khi `brief.md` hoặc `progress.md` cần link tới làm bằng chứng. Ghi file bằng script từ kết quả tool, không sinh lại nội dung. Khi tiếp tục task, chỉ mở file này nếu brief hoặc progress không đủ dữ kiện.
+- Tách điều Peer đã kiểm chứng và đánh giá của Lead. Đánh giá của Lead ghi là suy luận. Nêu chỗ Lead đồng ý hoặc khác Peer, kèm lý do.
+- Báo bằng chứng, phần chưa xác minh và các vấn đề Lead đã xử lý. Không trình bày điều chưa kiểm chứng như sự thật.
 """
 
-def managed_rules(existing: bytes) -> bytes:
+WORKSPACE_FILES = Path(__file__).parent / "workspace"
+GOAL_CONTINUITY = (WORKSPACE_FILES / "goal-continuity.md").read_text(encoding="utf-8")
+
+def _managed_agents_block(existing: bytes, start: str, end: str, body: str) -> bytes:
     """Preserve every byte outside the managed markers, including CRLF and trailing spaces."""
     text = existing.decode("utf-8")
-    starts, ends = text.count(START), text.count(END)
+    starts, ends = text.count(start), text.count(end)
     if (starts, ends) not in ((0, 0), (1, 1)):
         raise ValueError("AGENTS.md has malformed or duplicate qiqi_delegate markers; no changes written")
     newline = "\r\n" if "\r\n" in text else "\n"
-    block = START + newline + RULES.rstrip("\n").replace("\n", newline) + newline + END
+    block = start + newline + body.rstrip("\n").replace("\n", newline) + newline + end
     if starts == 1:
-        a, b = text.index(START), text.index(END)
+        a, b = text.index(start), text.index(end)
         if b < a:
             raise ValueError("AGENTS.md marker ordering is invalid")
         # A managed block must start and end on their own full lines.
         if (a and text[a - 1] not in "\r\n") or (
-            b + len(END) < len(text) and text[b + len(END)] not in "\r\n"
+            b + len(end) < len(text) and text[b + len(end)] not in "\r\n"
         ):
             raise ValueError("AGENTS.md markers must occupy complete lines")
-        result = text[:a] + block + text[b + len(END):]
+        result = text[:a] + block + text[b + len(end):]
     else:
         suffix = "" if not text else ("" if text.endswith(("\n", "\r")) else newline)
         result = text + suffix + (newline if text else "") + block + newline
     return result.encode("utf-8")
+
+
+def managed_rules(existing: bytes) -> bytes:
+    return _managed_agents_block(existing, START, END, RULES)
+
+
+def managed_goal_continuity(existing: bytes) -> bytes:
+    text = existing.decode("utf-8")
+    if GOAL_START not in text and re.search(r"(?m)^## Goal Continuity[ \t]*\r?$", text):
+        raise ValueError(
+            "AGENTS.md has an unmanaged '## Goal Continuity' section; wrap it in "
+            f"{GOAL_START} and {GOAL_END} marker lines (its content will be replaced) "
+            "or remove it before reinstalling; no changes written"
+        )
+    return _managed_agents_block(existing, GOAL_START, GOAL_END, GOAL_CONTINUITY)
 
 def _conservative_claude_import_lines(text: str) -> set[int]:
     """Find standalone imports outside Markdown code and HTML comments.
@@ -419,7 +452,9 @@ def codex_config(existing: str, python: Path, root: Path,
         "[mcp_servers.qiqi_delegate]",
         'command = ' + json.dumps(str(python)),
         'args = ["-m", "qiqi_delegate.server"]',
-        "tool_timeout_sec = 1800",
+        # Outlasts one full turn: the 3700s prompt wait in runtime._prompt plus
+        # Peer startup, result capture and workspace close.
+        "tool_timeout_sec = 3900",
         "[mcp_servers.qiqi_delegate.env]",
         *((key if re.fullmatch(r"[A-Za-z0-9_-]+", key)
            else json.dumps(key, ensure_ascii=False))
@@ -608,6 +643,8 @@ def _commit_workspace_files(root: Path, files: dict[Path, bytes]) -> None:
         for directory, mode in (
             (root / ".codex", None),
             (root / ".herdr-task-mcp", 0o700),
+            (root / "tasks", None),
+            (root / "tasks" / "_templates", None),
         ):
             if directory.is_symlink():
                 raise ValueError(f"refusing symlink: {directory}")
@@ -901,7 +938,7 @@ async def install_workspace(root: Path, python: Path | None = None,
         if herdr_session is not None
         else _existing_herdr_session(c_old, m_old)
     )
-    a_new = managed_rules(a_old)
+    a_new = managed_goal_continuity(managed_rules(a_old))
     lead_new = managed_claude_rules(lead_old)
     c_new = codex_config(c_old, python, root, herdr_session=herdr_session, tmp_dir=tmp_dir)
     m_new = claude_config(m_old, python, root, herdr_session=herdr_session, tmp_dir=tmp_dir)
@@ -924,6 +961,10 @@ async def install_workspace(root: Path, python: Path | None = None,
         path = root / name
         if not path.exists():
             files[path] = value.encode("utf-8")
+    for template in sorted((WORKSPACE_FILES / "task-templates").glob("*.md")):
+        path = root / "tasks" / "_templates" / template.name
+        if not path.exists():
+            files[path] = template.read_bytes()
     for directory in tmp_dirs:
         if os.path.isabs(directory):
             Path(directory).mkdir(mode=0o700, parents=True, exist_ok=True)

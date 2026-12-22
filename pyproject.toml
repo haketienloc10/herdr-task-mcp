@@ -25,5 +25,8 @@ qiqi-delegate-admin = "qiqi_delegate.maintenance:main"
 [tool.setuptools]
 packages = ["qiqi_delegate"]
 
+[tool.setuptools.package-data]
+qiqi_delegate = ["workspace/*.md", "workspace/task-templates/*.md"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests-standalone"]
