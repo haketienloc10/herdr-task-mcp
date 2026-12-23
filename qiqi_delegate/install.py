@@ -62,10 +62,11 @@ RULES = """## Điều phối qua qiqi_delegate
 
 - Chỉ hỏi khi cần người dùng quyết định: yêu cầu có nhiều cách hiểu dẫn đến kết quả khác nhau; đánh đổi nghiệp vụ hoặc thiết kế; thao tác khó hoàn tác hoặc tác động ra ngoài (xoá dữ liệu, đổi DB, deploy, commit, push) mà người dùng chưa yêu cầu; việc vượt phạm vi đã giao; lỗi môi trường cần thao tác tay.
 - Các trường hợp khác: Lead tự xử lý rồi báo kết quả.
-- Khi hỏi người dùng chọn phương án, kèm khuyến nghị của Lead và lý do.
+- Hỏi trực tiếp trong hội thoại, kèm đủ bối cảnh để người dùng quyết mà không cần mở file. Khi có nhiều phương án, kèm khuyến nghị của Lead và lý do. Chấp nhận rủi ro của một finding cũng là quyết định của người dùng.
 
 ### Báo cáo
 
+- Câu trả lời cho người dùng phải tự đủ nghĩa. `tasks/` là hồ sơ nội bộ của Lead: không yêu cầu người dùng mở file trong đó, không dùng mã nội bộ (`R1`, `C2`, `F3`, tên workstream) thay cho nội dung.
 - Báo kết quả Lead đã đánh giá. Không chép nguyên câu trả lời của Peer. Chỉ lưu nguyên văn vào `docs/peer-<loại>-result.md` khi `brief.md` hoặc `progress.md` cần link tới làm bằng chứng. Ghi file bằng script từ kết quả tool, không sinh lại nội dung. Khi tiếp tục task, chỉ mở file này nếu brief hoặc progress không đủ dữ kiện.
 - Tách điều Peer đã kiểm chứng và đánh giá của Lead. Đánh giá của Lead ghi là suy luận. Nêu chỗ Lead đồng ý hoặc khác Peer, kèm lý do.
 - Báo bằng chứng, phần chưa xác minh và các vấn đề Lead đã xử lý. Không trình bày điều chưa kiểm chứng như sự thật.

@@ -26,7 +26,7 @@ Installer cấu hình MCP trong workspace điều phối:
 | File | Vai trò |
 |---|---|
 | `AGENTS.md`, `CLAUDE.md` | Quy tắc dành cho Lead và quy trình Goal Continuity |
-| `tasks/_templates/` | Khuôn mẫu goal, progress, brief, ticket; chỉ tạo file còn thiếu |
+| `tasks/_templates/` | Khuôn mẫu goal, progress, brief, ticket cho hồ sơ nội bộ của Lead; chỉ tạo file còn thiếu |
 | `.codex/config.toml`, `.mcp.json` | Cấu hình MCP cho Codex và Claude |
 | `repos.yaml` | Danh sách repository được phép nhận việc |
 | `agent-routing.yaml` | Route khởi động Peer |
@@ -99,6 +99,7 @@ Mỗi prompt có tối đa 100.000 byte UTF-8. Khi chỉ cần khảo sát, Lead
 Installer ghi quy tắc của Lead vào `AGENTS.md` và `CLAUDE.md` của workspace điều phối. Theo quy tắc này, Lead:
 
 - Giao mọi việc trong repository đích cho Peer. Lead không tự đọc source, sửa file hoặc chạy lệnh trong repository đích.
+- Tự quản lý hồ sơ công việc trong `tasks/`. Bạn không cần đọc các file này; Lead trả lời và hỏi quyết định trực tiếp trong hội thoại.
 - Kiểm tra câu trả lời của Peer theo tiêu chí hoàn thành và bằng chứng. Lead không mặc định câu trả lời là đúng.
 - Tự xử lý vấn đề của Peer: yêu cầu sửa qua `session_id`, giao Peer mới để xác minh độc lập, hoặc lấy dữ kiện từ repository khác.
 - Chỉ hỏi bạn khi cần quyết định: yêu cầu có nhiều cách hiểu, đánh đổi nghiệp vụ hoặc thiết kế, thao tác khó hoàn tác hoặc tác động ra ngoài, việc vượt phạm vi, lỗi môi trường cần thao tác tay.

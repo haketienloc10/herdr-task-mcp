@@ -108,6 +108,14 @@ def test_goal_continuity_and_templates_are_generic():
             assert specific not in text.casefold()
 
 
+def test_task_files_are_internal_to_lead():
+    assert "`tasks/` là hồ sơ làm việc của Lead" in GOAL_CONTINUITY
+    assert "phải hỏi trực tiếp trong hội thoại" in GOAL_CONTINUITY
+    assert "chờ người dùng xác nhận" not in GOAL_CONTINUITY
+    assert "handoff" not in GOAL_CONTINUITY.casefold()
+    assert "Câu trả lời cho người dùng phải tự đủ nghĩa" in RULES
+
+
 def test_install_creates_missing_task_templates_and_keeps_existing(tmp_path):
     directory = tmp_path / "tasks" / "_templates"
     directory.mkdir(parents=True)
